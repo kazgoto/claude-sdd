@@ -1,12 +1,20 @@
 ---
 description: 仕様を完了としてマークし、アーカイブに移動する
 allowed-tools: Bash, Read, Write, Edit, Glob
-argument-hint: <feature-name> [--pr PR_NUMBER] [--skip-archive] [--dry-run]
+argument-hint: <feature-name> [--pre-merge] [--pr PR_NUMBER] [--allow-incomplete] [--reopen] [--skip-archive] [--dry-run]
 ---
 
 # Spec Complete Command
 
-仕様完了時のアーカイブ処理を自動化し、spec.jsonの更新とディレクトリのアーカイブを一括で実行する。
+仕様を完了としてマークし、`_archived/` へ移す。動き方は 3 つある。
+
+| モード | いつ使うか | PR |
+|---|---|---|
+| `--pre-merge`（既定の締め） | 実装の締め。`/spec:impl` の Finalize と `impl-parallel` から呼ばれる。PR を出す前（またはレビュー指摘を反映し終えた最後）に実行し、**コードと同じ PR** に入れる | マージ前。PR 番号は分かれば記録 |
+| 引数なし（単独・マージ後） | 締めを通らずにマージされた spec を後から閉じるとき（従来の動き） | マージ済み PR を検出して記録。別のコミット / PR になる |
+| `--reopen` | 締めたあとで PR がやり直しになったとき、アーカイブを元に戻す | — |
+
+どのモードでも、**すでにアーカイブ済みなら何もせず終了する**（二重に動かない）。
 
 ## Path Resolution
 
@@ -46,354 +54,350 @@ Complete specification **$ARGUMENTS** and archive it.
 
 ### 1. Parse Arguments
 
-Extract feature name and options from **$ARGUMENTS**:
-
 ```bash
 FEATURE_NAME=""
 PR_NUMBER=""
+MODE="post-merge"     # post-merge | pre-merge | reopen
+ALLOW_INCOMPLETE=0
 SKIP_ARCHIVE=0
 DRY_RUN=0
 
-# Parse arguments
+# 添字を使わない（bash は 0 始まり、zsh は 1 始まりで食い違うため）。
+# --pr は「次の引数が番号」という旗で受ける。
 ARGS=($ARGUMENTS)
+EXPECT_PR=0
 for arg in "${ARGS[@]}"; do
-  case $arg in
-    --pr)
-      shift
-      PR_NUMBER="${ARGS[$((++i))]}"
-      ;;
-    --skip-archive)
-      SKIP_ARCHIVE=1
-      ;;
-    --dry-run)
-      DRY_RUN=1
-      ;;
-    *)
-      if [ -z "$FEATURE_NAME" ]; then
-        FEATURE_NAME="$arg"
-      fi
-      ;;
+  if [ "$EXPECT_PR" -eq 1 ]; then PR_NUMBER="$arg"; EXPECT_PR=0; continue; fi
+  case "$arg" in
+    --pr)               EXPECT_PR=1 ;;
+    --pre-merge)        MODE="pre-merge" ;;
+    --reopen)           MODE="reopen" ;;
+    --allow-incomplete) ALLOW_INCOMPLETE=1 ;;
+    --skip-archive)     SKIP_ARCHIVE=1 ;;
+    --dry-run)          DRY_RUN=1 ;;
+    *) [ -z "$FEATURE_NAME" ] && FEATURE_NAME="$arg" ;;
   esac
 done
 
-# Validate feature name
 if [ -z "$FEATURE_NAME" ]; then
   cat << EOF
 使用方法: /spec:complete <feature-name> [オプション]
 
 仕様を完了としてマークし、アーカイブに移動します。
 
-引数:
-  <feature-name>         完了する仕様の名前
-
 オプション:
+  --pre-merge            マージ前に締める（実装の PR に同梱する。/spec:impl の締めが使う）
   --pr PR_NUMBER         PR番号を手動指定（自動検出をスキップ）
+  --allow-incomplete     tasks.md に未完了のタスクが残っていても締める（--pre-merge 用）
+  --reopen               締めたアーカイブを元の場所に戻す（PR のやり直し用）
   --skip-archive         spec.json更新のみ実行（アーカイブをスキップ）
   --dry-run              実行内容を表示するが、変更は行わない
 
 例:
-  /spec:complete 056-dashboard-html-auto-open
+  /spec:complete 056-dashboard-html-auto-open --pre-merge
+  /spec:complete 056-dashboard-html-auto-open              # マージ後に単独で閉じる
   /spec:complete 056-dashboard-html-auto-open --pr 57
-  /spec:complete 056-dashboard-html-auto-open --skip-archive
-  /spec:complete 056-dashboard-html-auto-open --dry-run
+  /spec:complete 056-dashboard-html-auto-open --reopen
 EOF
   exit 0
 fi
+
+SPEC_DIR="${SPECS_DIR}${FEATURE_NAME}"
+ARCHIVE_BASE="${SPECS_DIR}_archived"
+ARCHIVED_DIR="${ARCHIVE_BASE}/${FEATURE_NAME}"
 ```
 
-### 2. Validate Prerequisites
-
-Validate that the specification and environment requirements are met:
+### 2. Validate Prerequisites（二重実行の防止を含む）
 
 ```bash
-SPEC_DIR="${SPECS_DIR}${FEATURE_NAME}"
-
-# Check if spec exists
-if [ ! -d "$SPEC_DIR" ]; then
-  echo "❌ エラー: 仕様が見つかりません: $SPEC_DIR" >&2
-  echo "利用可能な仕様を確認するには: ls $SPECS_DIR" >&2
-  exit 1
-fi
-
-# Check if spec.json exists
-if [ ! -f "${SPEC_DIR}/spec.json" ]; then
-  echo "❌ エラー: spec.jsonが見つかりません: ${SPEC_DIR}/spec.json" >&2
-  exit 1
-fi
-
-# Check if already archived
-if [[ "$SPEC_DIR" == *"_archived"* ]]; then
-  echo "⚠️  警告: この仕様は既にアーカイブされています: $SPEC_DIR" >&2
-  echo "処理をスキップします。" >&2
-  exit 1
-fi
-
-# Check if Git repository
 if ! git rev-parse --git-dir > /dev/null 2>&1; then
   echo "❌ エラー: Gitリポジトリではありません" >&2
-  echo "このコマンドはGitリポジトリ内で実行する必要があります。" >&2
   exit 1
 fi
 
-# Check if gh CLI is installed
-if ! command -v gh > /dev/null 2>&1; then
-  echo "❌ エラー: GitHub CLIがインストールされていません" >&2
-  echo "インストール方法: brew install gh" >&2
+if [ "$MODE" = "reopen" ]; then
+  # --reopen は「アーカイブ済み・元の場所に無い」状態でだけ動く
+  if [ ! -d "$ARCHIVED_DIR" ]; then
+    echo "ℹ️  アーカイブにありません: $ARCHIVED_DIR （戻すものはありません）" >&2
+    exit 0
+  fi
+  if [ -d "$SPEC_DIR" ]; then
+    echo "❌ エラー: $SPEC_DIR と $ARCHIVED_DIR の両方があります。手で確認してください。" >&2
+    exit 1
+  fi
+else
+  # 二重実行の防止: すでにアーカイブ済みなら何もしない（exit 0）
+  if [ -d "$ARCHIVED_DIR" ] && [ ! -d "$SPEC_DIR" ]; then
+    echo "ℹ️  $FEATURE_NAME はすでにアーカイブ済みです（${ARCHIVED_DIR}）。何もしません。"
+    exit 0
+  fi
+  if [ -d "$ARCHIVED_DIR" ] && [ -d "$SPEC_DIR" ]; then
+    echo "❌ エラー: $SPEC_DIR と $ARCHIVED_DIR の両方があります。手で確認してください。" >&2
+    exit 1
+  fi
+  if [ ! -d "$SPEC_DIR" ]; then
+    echo "❌ エラー: 仕様が見つかりません: $SPEC_DIR" >&2
+    echo "利用可能な仕様を確認するには: ls $SPECS_DIR" >&2
+    exit 1
+  fi
+  if [ ! -f "${SPEC_DIR}/spec.json" ]; then
+    echo "❌ エラー: spec.jsonが見つかりません: ${SPEC_DIR}/spec.json" >&2
+    exit 1
+  fi
+fi
+
+if ! command -v jq > /dev/null 2>&1; then
+  echo "❌ エラー: jq がインストールされていません（spec.json の更新に必要）。brew install jq" >&2
   exit 1
 fi
 
-# Check if gh CLI is authenticated
-if ! gh auth status > /dev/null 2>&1; then
-  echo "❌ エラー: GitHub CLIで認証されていません" >&2
-  echo "認証方法: gh auth login" >&2
+# gh はマージ後モードでだけ必須。マージ前モードでは PR 番号の検出に使えれば使う。
+HAVE_GH=0
+if command -v gh > /dev/null 2>&1 && gh auth status > /dev/null 2>&1; then
+  HAVE_GH=1
+fi
+if [ "$MODE" = "post-merge" ] && [ -z "$PR_NUMBER" ] && [ "$HAVE_GH" -eq 0 ]; then
+  echo "❌ エラー: GitHub CLI が使えません（未インストールか未認証）。--pr で PR 番号を指定するか、gh auth login してください。" >&2
   exit 1
+fi
+```
+
+**マージ前モードの追加チェック（tasks.md の未完了）**:
+
+```bash
+if [ "$MODE" = "pre-merge" ] && [ -f "${SPEC_DIR}/tasks.md" ]; then
+  OPEN_TASKS=$(grep -cE '^[[:space:]]*- \[ \]' "${SPEC_DIR}/tasks.md" || true)
+  if [ "$OPEN_TASKS" -gt 0 ] && [ "$ALLOW_INCOMPLETE" -eq 0 ]; then
+    echo "❌ tasks.md に未完了のタスクが ${OPEN_TASKS} 件あります。締めません。" >&2
+    echo "   残りを PR の範囲外にすると決めた場合だけ --allow-incomplete を付けて再実行してください。" >&2
+    exit 1
+  fi
 fi
 ```
 
 ### 3. Detect PR Information
 
-Automatically detect PR information or use manual specification:
-
 ```bash
-if [ -n "$PR_NUMBER" ]; then
-  # Manual PR number specified
-  PR_DETAILS=$(gh pr view "$PR_NUMBER" --json number,url,mergedAt,headRefName,state 2>&1)
+PR_INFO_NUMBER=""; PR_INFO_URL=""; PR_INFO_MERGED_AT=""; PR_INFO_STATE=""
+PR_INFO_BRANCH=$(git branch --show-current)
 
-  if [ $? -ne 0 ]; then
-    echo "❌ エラー: PR #${PR_NUMBER} の詳細取得に失敗しました" >&2
-    echo "$PR_DETAILS" >&2
+if [ "$MODE" = "pre-merge" ]; then
+  # マージ前: 今のブランチに PR がすでにあれば記録する（レビュー指摘の反映後に締める場合）。
+  # 無ければ空のまま。PR はこのあと締めのコミットを含めて作る。
+  if [ -n "$PR_NUMBER" ] && [ "$HAVE_GH" -eq 1 ]; then
+    PR_DETAILS=$(gh pr view "$PR_NUMBER" --json number,url,state,headRefName 2>/dev/null)
+  elif [ "$HAVE_GH" -eq 1 ]; then
+    PR_DETAILS=$(gh pr view --json number,url,state,headRefName 2>/dev/null)
+  fi
+  if [ -n "$PR_DETAILS" ]; then
+    PR_INFO_NUMBER=$(echo "$PR_DETAILS" | jq -r '.number // empty')
+    PR_INFO_URL=$(echo "$PR_DETAILS" | jq -r '.url // empty')
+    PR_INFO_STATE=$(echo "$PR_DETAILS" | jq -r '.state // empty')
+  elif [ -n "$PR_NUMBER" ]; then
+    PR_INFO_NUMBER="$PR_NUMBER"
+  fi
+  if [ "$PR_INFO_STATE" = "MERGED" ]; then
+    echo "⚠️  この PR はすでにマージ済みです。マージ後モード（--pre-merge なし）で実行してください。" >&2
     exit 1
   fi
 
-  PR_STATE=$(echo "$PR_DETAILS" | grep -o '"state": *"[^"]*"' | cut -d'"' -f4)
-  if [ "$PR_STATE" != "MERGED" ]; then
-    echo "⚠️  警告: PR #${PR_NUMBER} はマージされていません（状態: ${PR_STATE}）" >&2
+elif [ "$MODE" = "post-merge" ]; then
+  # マージ後（従来の動き）: マージ済み PR を記録する
+  if [ -n "$PR_NUMBER" ]; then
+    PR_DETAILS=$(gh pr view "$PR_NUMBER" --json number,url,mergedAt,headRefName,state 2>&1) || {
+      echo "❌ エラー: PR #${PR_NUMBER} の詳細取得に失敗しました" >&2; echo "$PR_DETAILS" >&2; exit 1; }
+  else
+    ISSUE_NUMBER=$(jq -r '.issue_number // .source.issue_number // empty' "${SPEC_DIR}/spec.json")
+    if [ -z "$ISSUE_NUMBER" ]; then
+      echo "❌ エラー: spec.jsonにissue_numberが設定されていません。--pr PR_NUMBER で指定してください" >&2
+      exit 1
+    fi
+    PR_DETAILS=$(gh pr list --search "closes #${ISSUE_NUMBER}" --state merged --json number,url,mergedAt,headRefName,state --limit 1 --jq '.[0] // empty' 2>&1)
+    if [ -z "$PR_DETAILS" ]; then
+      echo "❌ エラー: Issue #${ISSUE_NUMBER} に関連するマージ済みPRが見つかりません。--pr PR_NUMBER で指定してください" >&2
+      exit 1
+    fi
   fi
-
-  PR_INFO_NUMBER="$PR_NUMBER"
-  PR_INFO_URL=$(echo "$PR_DETAILS" | grep -o '"url": *"[^"]*"' | cut -d'"' -f4)
-  PR_INFO_MERGED_AT=$(echo "$PR_DETAILS" | grep -o '"mergedAt": *"[^"]*"' | cut -d'"' -f4)
-  PR_INFO_BRANCH=$(echo "$PR_DETAILS" | grep -o '"headRefName": *"[^"]*"' | cut -d'"' -f4)
-else
-  # Automatic PR detection
-  ISSUE_NUMBER=$(grep -o '"issue_number": *[0-9]*' "${SPEC_DIR}/spec.json" | grep -o '[0-9]*')
-
-  if [ -z "$ISSUE_NUMBER" ]; then
-    echo "❌ エラー: spec.jsonにissue_numberが設定されていません" >&2
-    echo "PR番号を手動で指定してください: --pr PR_NUMBER" >&2
-    exit 1
-  fi
-
-  PR_SEARCH_RESULT=$(gh pr list --search "closes #${ISSUE_NUMBER}" --state merged --json number,url,mergedAt,headRefName 2>&1)
-
-  if [ $? -ne 0 ]; then
-    echo "❌ エラー: GitHub PR検索に失敗しました" >&2
-    echo "$PR_SEARCH_RESULT" >&2
-    exit 1
-  fi
-
-  PR_COUNT=$(echo "$PR_SEARCH_RESULT" | grep -c '"number"')
-
-  if [ "$PR_COUNT" -eq 0 ]; then
-    echo "❌ エラー: Issue #${ISSUE_NUMBER} に関連するマージ済みPRが見つかりません" >&2
-    echo "PR番号を手動で指定してください: --pr PR_NUMBER" >&2
-    exit 1
-  elif [ "$PR_COUNT" -gt 1 ]; then
-    echo "⚠️  警告: 複数のマージ済みPRが見つかりました。最新のPRを使用します。" >&2
-  fi
-
-  PR_INFO_NUMBER=$(echo "$PR_SEARCH_RESULT" | grep -o '"number": *[0-9]*' | head -1 | grep -o '[0-9]*')
-  PR_INFO_URL=$(echo "$PR_SEARCH_RESULT" | grep -o '"url": *"[^"]*"' | head -1 | cut -d'"' -f4)
-  PR_INFO_MERGED_AT=$(echo "$PR_SEARCH_RESULT" | grep -o '"mergedAt": *"[^"]*"' | head -1 | cut -d'"' -f4)
-  PR_INFO_BRANCH=$(echo "$PR_SEARCH_RESULT" | grep -o '"headRefName": *"[^"]*"' | head -1 | cut -d'"' -f4)
+  PR_INFO_NUMBER=$(echo "$PR_DETAILS" | jq -r '.number // empty')
+  PR_INFO_URL=$(echo "$PR_DETAILS" | jq -r '.url // empty')
+  PR_INFO_MERGED_AT=$(echo "$PR_DETAILS" | jq -r '.mergedAt // empty')
+  PR_INFO_BRANCH=$(echo "$PR_DETAILS" | jq -r '.headRefName // empty')
+  PR_INFO_STATE=$(echo "$PR_DETAILS" | jq -r '.state // empty')
+  [ "$PR_INFO_STATE" != "MERGED" ] && echo "⚠️  警告: PR #${PR_INFO_NUMBER} はマージされていません（状態: ${PR_INFO_STATE}）" >&2
 fi
 ```
 
 ### 4. Update spec.json Metadata
 
-Update spec.json with completion information:
+`--reopen` のときは 4〜5 を飛ばし、6 へ進む。
 
 ```bash
 CURRENT_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 SPEC_JSON="${SPEC_DIR}/spec.json"
 
-if [ "$DRY_RUN" -eq 1 ]; then
-  echo "[DRY RUN] spec.jsonを更新します:" >&2
-  echo "[DRY RUN]   phase: (現在の値) -> completed" >&2
-  echo "[DRY RUN]   completed_at: $CURRENT_TIME" >&2
-  echo "[DRY RUN]   updated_at: $CURRENT_TIME" >&2
-  echo "[DRY RUN]   approvals.tasks.approved: true" >&2
-  echo "[DRY RUN]   implementation:" >&2
-  echo "[DRY RUN]     status: completed" >&2
-  echo "[DRY RUN]     pr_number: $PR_INFO_NUMBER" >&2
-  echo "[DRY RUN]     pr_url: $PR_INFO_URL" >&2
-  echo "[DRY RUN]     merged_at: $PR_INFO_MERGED_AT" >&2
-  echo "[DRY RUN]     branch: $PR_INFO_BRANCH" >&2
-else
-  # Update spec.json using jq if available, otherwise sed/awk
-  if command -v jq > /dev/null 2>&1; then
-    UPDATED_SPEC=$(cat "$SPEC_JSON" | jq \
-      --arg phase "completed" \
-      --arg completed_at "$CURRENT_TIME" \
-      --arg updated_at "$CURRENT_TIME" \
-      --arg pr_number "$PR_INFO_NUMBER" \
-      --arg pr_url "$PR_INFO_URL" \
-      --arg merged_at "$PR_INFO_MERGED_AT" \
-      --arg branch "$PR_INFO_BRANCH" \
-      '.phase = $phase |
-       .completed_at = $completed_at |
-       .updated_at = $updated_at |
-       .approvals.tasks.approved = true |
-       .implementation = {
-         status: "completed",
-         pr_number: ($pr_number | tonumber),
-         pr_url: $pr_url,
-         merged_at: $merged_at,
-         branch: $branch
-       }')
+if [ "$MODE" != "reopen" ]; then
+  # 空文字は null にする（マージ前は PR 番号もマージ日時も無いことがある）
+  JQ_FILTER='
+    def nn: if . == "" then null else . end;
+    (.phase) as $prev |
+    .phase = "completed" |
+    .completed_at = $now |
+    .updated_at = $now |
+    .approvals.tasks.approved = true |
+    .implementation = {
+      status: "completed",
+      archived_before_merge: ($mode == "pre-merge"),
+      previous_phase: $prev,
+      pr_number: ($pr_number | nn | if . == null then null else tonumber end),
+      pr_url: ($pr_url | nn),
+      merged_at: ($merged_at | nn),
+      branch: ($branch | nn)
+    }'
 
-    echo "$UPDATED_SPEC" > "$SPEC_JSON"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[DRY RUN] spec.json は次のようになります:" >&2
+    jq --arg now "$CURRENT_TIME" --arg mode "$MODE" --arg pr_number "$PR_INFO_NUMBER" \
+       --arg pr_url "$PR_INFO_URL" --arg merged_at "$PR_INFO_MERGED_AT" --arg branch "$PR_INFO_BRANCH" \
+       "$JQ_FILTER" "$SPEC_JSON" >&2
   else
-    echo "⚠️  警告: jqがインストールされていません。基本的な更新のみ実施します。" >&2
-    # Basic update using sed (simplified)
-    # Implementation would require more complex sed/awk logic
-  fi
-
-  if [ $? -ne 0 ]; then
-    echo "❌ エラー: spec.jsonの書き込みに失敗しました: $SPEC_JSON" >&2
-    exit 1
+    TMP_JSON=$(mktemp)
+    jq --arg now "$CURRENT_TIME" --arg mode "$MODE" --arg pr_number "$PR_INFO_NUMBER" \
+       --arg pr_url "$PR_INFO_URL" --arg merged_at "$PR_INFO_MERGED_AT" --arg branch "$PR_INFO_BRANCH" \
+       "$JQ_FILTER" "$SPEC_JSON" > "$TMP_JSON" && mv "$TMP_JSON" "$SPEC_JSON" || {
+      echo "❌ エラー: spec.jsonの書き込みに失敗しました: $SPEC_JSON" >&2; rm -f "$TMP_JSON"; exit 1; }
   fi
 fi
 ```
 
 ### 5. Archive Specification (if not skipped)
 
-Move specification to _archived/ directory:
-
 ```bash
-if [ "$SKIP_ARCHIVE" -eq 0 ]; then
-  ARCHIVE_BASE="${SPECS_DIR}_archived"
-  TARGET_DIR="${ARCHIVE_BASE}/${FEATURE_NAME}"
-
+if [ "$MODE" != "reopen" ] && [ "$SKIP_ARCHIVE" -eq 0 ]; then
   if [ "$DRY_RUN" -eq 1 ]; then
-    echo "[DRY RUN] アーカイブ処理:" >&2
-    echo "[DRY RUN]   移動元: $SPEC_DIR" >&2
-    echo "[DRY RUN]   移動先: $TARGET_DIR" >&2
-    echo "[DRY RUN]   対象ファイル:" >&2
+    echo "[DRY RUN] 移動: $SPEC_DIR -> $ARCHIVED_DIR" >&2
     ls -1 "$SPEC_DIR" 2>/dev/null | sed 's/^/[DRY RUN]     /' >&2
   else
-    # Create _archived directory if needed
-    if [ ! -d "$ARCHIVE_BASE" ]; then
-      mkdir -p "$ARCHIVE_BASE"
-      if [ $? -ne 0 ]; then
-        echo "❌ エラー: アーカイブディレクトリの作成に失敗しました: $ARCHIVE_BASE" >&2
-        exit 1
-      fi
-    fi
-
-    # Check if target already exists
-    if [ -d "$TARGET_DIR" ]; then
-      echo "❌ エラー: アーカイブ先に既存のディレクトリがあります: $TARGET_DIR" >&2
-      echo "手動で確認してください。" >&2
-      exit 1
-    fi
-
-    # Move directory
-    mv "$SPEC_DIR" "$TARGET_DIR"
-
-    if [ $? -ne 0 ]; then
-      echo "❌ エラー: ディレクトリの移動に失敗しました" >&2
-      exit 1
-    fi
-
-    # Verify files
-    EXPECTED_FILES=("spec.json" "requirements.md" "design.md" "tasks.md" "session-state.md")
-    MISSING_FILES=()
-
-    for file in "${EXPECTED_FILES[@]}"; do
-      if [ ! -f "${TARGET_DIR}/${file}" ]; then
-        MISSING_FILES+=("$file")
-      fi
+    mkdir -p "$ARCHIVE_BASE" || { echo "❌ エラー: $ARCHIVE_BASE を作れません" >&2; exit 1; }
+    mv "$SPEC_DIR" "$ARCHIVED_DIR" || { echo "❌ エラー: ディレクトリの移動に失敗しました" >&2; exit 1; }
+    for file in spec.json requirements.md design.md tasks.md session-state.md; do
+      [ -f "${ARCHIVED_DIR}/${file}" ] || echo "⚠️  警告: ${file} がありません" >&2
     done
-
-    if [ ${#MISSING_FILES[@]} -gt 0 ]; then
-      echo "⚠️  警告: 以下のファイルが見つかりません:" >&2
-      printf '  - %s\n' "${MISSING_FILES[@]}" >&2
-    fi
   fi
 fi
 ```
 
-### 6. Display Completion Summary
+### 6. Reopen（`--reopen` のときだけ）
 
-Show summary of what was done:
+締めをやり直す。アーカイブを元の場所に戻し、spec.json の完了の印を外す。
 
 ```bash
-cat << EOF
-
-✅ 仕様 $FEATURE_NAME を完了としてマークしました
-
-📊 サマリー:
-  - 完了日時: $CURRENT_TIME
-  - PR: #$PR_INFO_NUMBER ($PR_INFO_URL)
-EOF
-
-if [ "$SKIP_ARCHIVE" -eq 0 ]; then
-  echo "  - アーカイブパス: ${ARCHIVE_BASE}/${FEATURE_NAME}/"
-else
-  echo "  - spec.json更新のみ実行（アーカイブはスキップされました）"
+if [ "$MODE" = "reopen" ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[DRY RUN] 移動: $ARCHIVED_DIR -> ${SPEC_DIR}、spec.json の完了の印を外す" >&2
+  else
+    mv "$ARCHIVED_DIR" "$SPEC_DIR" || { echo "❌ エラー: ディレクトリの移動に失敗しました" >&2; exit 1; }
+    CURRENT_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+    TMP_JSON=$(mktemp)
+    jq --arg now "$CURRENT_TIME" '
+      .phase = (.implementation.previous_phase // "tasks-generated") |
+      .updated_at = $now |
+      del(.completed_at) | del(.implementation)' "${SPEC_DIR}/spec.json" > "$TMP_JSON" \
+      && mv "$TMP_JSON" "${SPEC_DIR}/spec.json"
+  fi
 fi
-
-cat << EOF
-
-📝 変更されたファイル:
-  - spec.json
-EOF
-
-if [ "$SKIP_ARCHIVE" -eq 0 ]; then
-  echo "  - ディレクトリ移動: $FEATURE_NAME -> _archived/$FEATURE_NAME"
-fi
-
-cat << EOF
-
-🔄 次のステップ:
-  1. 変更を確認してください
-  2. コミットしてプッシュしてください:
-
-     git add .
-     git commit -m "spec: complete $FEATURE_NAME (#$PR_INFO_NUMBER)"
-     git push
-
-推奨コミットメッセージ:
-  spec: complete $FEATURE_NAME (#$PR_INFO_NUMBER)
-
-  - Update spec.json with completion metadata
-  - Archive spec to _archived/$FEATURE_NAME
-
-EOF
 ```
+
+締めのコミットのあとに spec のファイルへ手を入れていなければ、`--reopen` の代わりに `git revert <締めのコミット>` でも同じ状態に戻る（下の「やり直し・PR が閉じたとき」参照）。
+
+### 7. Append to session-state.md（エージェントが書く）
+
+ファイル移動が終わったら、**エージェント自身が** session-state.md に経緯を 1 行足す（bash では書かない。中身は文章なので）。場所は、ファイル末尾の経緯の箇条書き（無ければ末尾）。FrontMatter に `phase` があれば合わせて更新する。
+
+- 対象ファイル: マージ前・マージ後モードは `$ARCHIVED_DIR/session-state.md`、`--reopen` は `$SPEC_DIR/session-state.md`（`--skip-archive` のときは `$SPEC_DIR/session-state.md`）
+- 書くこと（日付は `YYYY-MM-DD`、日本語の短い文）:
+  - マージ前モード: `- {日付}: 実装を終え、仕様書を完了としてアーカイブへ移した（コードと同じ PR{ #番号 があれば}に同梱。まだマージ前）。まだのこと: {本番での確認など、残っていること。無ければ「なし」}`
+  - マージ後モード: `- {日付}: PR #{番号} のマージ後に、完了としてアーカイブへ移した。まだのこと: {…}`
+  - `--reopen`: `- {日付}: PR {#番号} がやり直しになったため、アーカイブから戻した。理由: {…}`
+- **マージ前モードでは「マージした」「本番に出た」とは書かない**（まだ起きていないため）。マージの日時は GitHub の PR が正となる。
+- FrontMatter の `phase` は、マージ前・マージ後モードで `"completed"`、`--reopen` で `"implementation"` にする。
+
+### 8. Commit
+
+**マージ前モードと `--reopen`** は、spec の変更だけを専用の 1 コミットにする（あとで `git revert` で戻せるように、コードの変更と混ぜない）。
+
+```bash
+if [ "$DRY_RUN" -eq 0 ] && [ "$MODE" != "post-merge" ]; then
+  git add -A -- "$SPEC_DIR" "$ARCHIVED_DIR" 2>/dev/null || git add -A -- "$SPECS_DIR"
+  if [ "$MODE" = "pre-merge" ]; then
+    MSG="docs(spec): ${FEATURE_NAME} を完了としてアーカイブへ移す"
+  else
+    MSG="docs(spec): ${FEATURE_NAME} をアーカイブから戻す"
+  fi
+  git commit -m "$MSG" -- "$SPECS_DIR"
+fi
+```
+
+`git commit -- "$SPECS_DIR"` で、spec 以外にステージされた変更を巻き込まないようにする。
+
+**マージ後モード**はコミットしない（従来どおり）。この場合は別のコミット / PR になるので、できるだけマージ前モードで締めること。
+
+### 9. Display Completion Summary
+
+```bash
+echo ""
+case "$MODE" in
+  pre-merge)
+    echo "✅ $FEATURE_NAME を完了としてアーカイブへ移しました（マージ前）"
+    [ -n "$PR_INFO_NUMBER" ] && echo "  - PR: #${PR_INFO_NUMBER}（このコミットを push すると同じ PR に入ります）" \
+                             || echo "  - PR: まだありません。このコミットを含めて PR を作ってください"
+    echo "  - これ以降に spec を直すときは $ARCHIVED_DIR/ 側を編集する"
+    echo "  - PR がマージされずに閉じた・やり直しになったら: /spec:complete $FEATURE_NAME --reopen"
+    ;;
+  post-merge)
+    echo "✅ $FEATURE_NAME を完了としてマークしました（PR #$PR_INFO_NUMBER マージ済み）"
+    [ "$SKIP_ARCHIVE" -eq 0 ] && echo "  - アーカイブ: $ARCHIVED_DIR/"
+    echo "  - 変更を確認してコミットしてください:"
+    echo "      git add -A $SPECS_DIR && git commit -m \"docs(spec): ${FEATURE_NAME} を完了としてアーカイブへ移す (#$PR_INFO_NUMBER)\""
+    ;;
+  reopen)
+    echo "↩️  $FEATURE_NAME をアーカイブから $SPEC_DIR に戻しました"
+    echo "  - 実装を続けて、終わったら再び /spec:complete $FEATURE_NAME --pre-merge で締める"
+    ;;
+esac
+```
+
+## やり直し・PR が閉じたとき
+
+締めはコードと同じ PR に入るので、**PR がマージされなければ main には何も入らない**。
+
+| 状況 | すること |
+|---|---|
+| PR をマージせずに閉じ、ブランチも捨てる | 何もしない。main の `$SPECS_DIR<feature>/` は締める前のまま |
+| 同じブランチでやり直す（レビューで差し戻し・大きな作り直し） | 締めのコミットのあとに spec へ手を入れていなければ `git revert <締めのコミット>`。入れていれば `/spec:complete <feature> --reopen`。直し終えたら再び `--pre-merge` で締める |
+| PR を閉じて新しいブランチ・新しい PR で出し直す | 新しいブランチが締めのコミットを含むなら上と同じく戻してから実装し、最後に締め直す。含まないなら何もしない |
+| レビュー指摘の小さな修正だけ（締めはそのまま） | 戻さない。コードを直してコミットするだけ。tasks.md や session-state.md を直すときは `_archived/` 側を編集する |
 
 ## Usage Examples
 
 ```bash
-# Basic usage (auto-detect PR)
-/spec:complete 056-dashboard-html-auto-open
+# 実装の締め（PR を出す前）
+/spec:complete 056-dashboard-html-auto-open --pre-merge
 
-# Manual PR specification
+# 締めを通らずにマージ済みの spec を後から閉じる（従来の動き）
+/spec:complete 056-dashboard-html-auto-open
 /spec:complete 056-dashboard-html-auto-open --pr 57
 
-# Update spec.json only (skip archiving)
-/spec:complete 056-dashboard-html-auto-open --skip-archive
+# 締めたあとで PR がやり直しになった
+/spec:complete 056-dashboard-html-auto-open --reopen
 
-# Dry-run mode (preview changes)
-/spec:complete 056-dashboard-html-auto-open --dry-run
+# プレビュー
+/spec:complete 056-dashboard-html-auto-open --pre-merge --dry-run
 ```
 
 ## Error Handling
 
-The command implements fail-fast for core operations and graceful degradation for auxiliary operations:
-
-- **Fail-fast**: Missing spec, invalid PR, archive conflicts
-- **Graceful**: Missing expected files in the archived spec directory
+- **何もしない（exit 0）**: すでにアーカイブ済み（2 回目の実行）、`--reopen` でアーカイブに無い
+- **Fail-fast**: spec が無い、元の場所とアーカイブの両方にある、マージ前モードで未完了タスクが残る、マージ前モードで PR がマージ済み、マージ後モードで PR が見つからない、jq が無い
+- **Graceful**: アーカイブ後に想定ファイルが欠けている（警告のみ）、マージ前モードで gh が使えない（PR 番号を空のまま記録）
 
 All errors are output to stderr with actionable guidance.

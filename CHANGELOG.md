@@ -5,6 +5,26 @@ All notable changes to the Spec-Driven Development System will be documented in 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-03
+
+### Changed
+- **仕様書の締めをコードと同じ PR に入れる**。これまでは実装の PR をマージしたあとに `/spec:complete` を実行していたため、仕様書のアーカイブ・spec.json の完了・session-state.md の追記だけの 2 本目の PR ができていた（`/spec:complete` がマージ済み PR を前提にしていたため）。PR が 2 本に分かれると「PR が閉じたらセッションを自動アーカイブ」が使えず、マージも 2 回要る。
+  - `/spec:impl`: 「Finalize（PR を出す前の締め）」を追加。tasks.md が全部 `[x]` でテストが通ったら `/spec:complete <feature> --pre-merge` を実行し、締めを専用の 1 コミットにする。PR はこのコミットの後に出す。すでに締め済みの spec に対して実行されたら、実装せずにレビュー修正ややり直しの方法を案内する
+  - `impl-parallel` ワークフロー: 最後に `Finalize` phase を追加。全タスク green かつ Layer 1 が無いときだけ自動で締める。Layer 1 がある回（worktree のコミットが未統合）や green でないタスクがある回は締めず、`next` に実行すべきコマンドを返す。`args.finalize: false` で止められる
+  - `/spec:resume`: アーカイブ済みの spec は `_archived/` から状態を読み、締め済みであることと戻し方を案内する
+
+### Added
+- **`/spec:complete --pre-merge`**: マージ前に締めるモード。gh と issue 番号を必須にせず、今のブランチに PR があれば番号を記録する。`merged_at` は空にし、`implementation.archived_before_merge: true` と `previous_phase` を記録する。tasks.md に未完了タスクが残っていれば止まる（`--allow-incomplete` で範囲外と決めたときだけ通す）。spec の変更だけを専用コミットにする（`git commit -- $SPECS_DIR` で他のステージ済み変更を巻き込まない）
+- **`/spec:complete --reopen`**: PR がやり直しになったとき、アーカイブを元の場所に戻し、spec.json の完了の印を外して `previous_phase` に戻す（`approvals.tasks.approved` は true のまま残る）
+- session-state.md への経緯の追記を `/spec:complete` の手順に入れた（マージ前は「マージした」と書かない）
+- PR がマージされずに閉じた・やり直しになったときの戻し方を `commands/complete.md` と README に記載
+
+### Fixed
+- **`/spec:complete` の二重実行防止**: 「アーカイブ済みか」の判定が `SPEC_DIR` 文字列に `_archived` を含むかを見ていたため一度も効かず、2 回目は「仕様が見つかりません」で失敗していた。`_archived/<feature>/` があり元の場所に無ければ、何もせず exit 0 にした
+- `--pr` の引数解析が `for` ループ内の `shift` と未定義の添字で壊れていたのを修正（添字を使わず、bash と zsh のどちらでも同じに動く形にした）
+- PR 番号が空のときに jq の `tonumber` で落ちる問題を修正（空は null にする）。spec.json の書き込みを一時ファイル経由にした
+- issue 番号と PR 情報の読み取りを grep から jq に替え、`.source.issue_number`（`/spec:init-issue` が作る形）も確実に読むようにした。PR の検索条件（`closes #N` のマージ済み PR）は変えていない
+
 ## [1.2.0] - 2026-08-25
 
 ### Removed

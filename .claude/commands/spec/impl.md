@@ -49,6 +49,10 @@ Validate required files exist for feature **$1**:
 - Tasks: `$SPECS_DIR$1/tasks.md`
 - Metadata: `$SPECS_DIR$1/spec.json`
 
+**すでに締めてある場合**: `$SPECS_DIR$1/` が無く `${SPECS_DIR}_archived/$1/` がある場合は、この spec は Finalize（下記）で締め済み。新しいタスクを実装せずに止まり、次のどちらかを案内する。
+- レビュー指摘の小さな修正だけなら: コードを直してコミットする。tasks.md / session-state.md を直すときは `${SPECS_DIR}_archived/$1/` 側を編集する。`/spec:impl` は使わない。
+- 実装をやり直すなら: `/spec:complete $1 --reopen` で戻してから `/spec:impl $1` を実行する。
+
 ### Git Branch Management (GitHub環境の場合)
 
 **IMPORTANT**: Before starting implementation, check if we should create a feature branch.
@@ -396,6 +400,31 @@ git commit -m "docs: update task tracking for $1 (task {task_number})"
 - If the test run fails (any runner, including the e2e runner from step 5b): Don't update documentation
 - If git commit fails: Log error and continue (documentation updates can be manual)
 - If tasks.md parse fails: Log warning and skip checkbox update
+
+### Finalize（PR を出す前の締め）
+
+仕様書のアーカイブ・完了の印・session-state.md への経緯の追記を、**コードと同じ PR** に入れる。マージ後に仕様書を閉じるだけの 2 本目の PR を作らないための手順。
+
+**いつ動かすか**（すべて満たすときだけ）:
+- tasks.md のタスクがすべて `- [x]`（`$2` で一部のタスクだけを実行した回でも、全部が `[x]` になっていれば動かす。残っていれば動かさない）
+- 最後の全件テスト（と、あれば 5b の e2e）が通っている
+- 実装のコミットと、タスク記録のコミット（Step 6）が終わっている
+
+**手順**:
+1. `/spec:complete $1 --pre-merge` の手順を実行する（`commands/complete.md`）。中でやること:
+   - spec.json を完了にする（`phase: "completed"`、`implementation.archived_before_merge: true`。マージ前なので `merged_at` は空）
+   - `$SPECS_DIR$1/` を `${SPECS_DIR}_archived/$1/` へ移す
+   - session-state.md に「実装を終え、完了としてアーカイブへ移した（同じ PR に同梱、まだマージ前）。まだのこと: …」を 1 行足す。**「マージした」とは書かない**
+   - 以上を専用の 1 コミット `docs(spec): $1 を完了としてアーカイブへ移す` にする（コードの変更と混ぜない。やり直し時に `git revert` で戻せるように）
+2. このコミットを含めて PR を作る（`/spec:impl` 自身は PR を作らない。PR を作る人・スキルは、この締めのコミットの後に作る）。
+3. PR がすでにある（レビュー指摘を反映し終えてから締める）場合は、締めのコミットを push するだけで同じ PR に入る。PR 番号は spec.json に自動で記録される。
+
+**締めたあと**:
+- レビュー指摘の修正はそのまま同じブランチにコミットしてよい。spec のファイルを直すときは `${SPECS_DIR}_archived/$1/` 側を編集する。
+- 実装のやり直しになったら、`/spec:complete $1 --reopen`（または締めのコミットを `git revert`）で戻してから続ける。PR がマージされずに閉じただけなら、main には何も入っていないので戻す作業は無い。
+- マージ後に `/spec:complete $1` を実行しても、アーカイブ済みなので何もしない。
+
+**動かさないとき**: タスクが残っている、テストが落ちている、ユーザーが「締めは後で」と言った。この場合は報告の最後に「全タスク完了後に `/spec:complete $1 --pre-merge` で締めてから PR を出す」と書く。
 
 ## Implementation Notes
 

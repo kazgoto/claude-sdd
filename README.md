@@ -87,7 +87,7 @@ python3 install.py
 
 ## Quick Start
 
-Get started with Spec-Driven Development in 3 steps:
+Get started with Spec-Driven Development in 4 steps:
 
 ### Step 1: Initialize a Specification
 
@@ -127,6 +127,14 @@ Or from a GitHub Issue:
 /spec:resume auth-system
 ```
 
+### Step 4: Finalize and Open the PR
+
+When all tasks are done and tests pass, `/spec:impl` finalizes with `/spec:complete <name> --pre-merge`: it archives the spec, marks it completed, appends to `session-state.md`, and makes one dedicated commit. Open the PR after that commit, so the spec closes in the same PR as the code. Running `/spec:complete` again after merge does nothing.
+
+```bash
+/spec:complete auth-system --pre-merge
+```
+
 ## Available Commands
 
 All commands use the `/spec:` prefix:
@@ -145,7 +153,7 @@ All commands use the `/spec:` prefix:
 | `/spec:steering-custom` | Create custom steering for specialized contexts |
 | `/spec:validate-design <name>` | Interactive technical design quality review |
 | `/spec:validate-gap <name>` | Analyze implementation gap |
-| `/spec:complete <name> [options]` | Mark specification as complete and archive |
+| `/spec:complete <name> [options]` | Mark specification as complete and archive (`--pre-merge`: inside the code PR) |
 
 ## Command Reference
 
@@ -348,6 +356,7 @@ Execute implementation tasks using TDD methodology.
    - REFACTOR: Improve code quality
 4. Updates `session-state.md` and `tasks.md` after each task
 5. Commits changes with descriptive messages
+6. **Finalize** (when every task in `tasks.md` is `[x]` and tests pass): runs `/spec:complete <name> --pre-merge`, which archives the spec, marks it completed and appends a line to `session-state.md` in one dedicated commit. Open the PR after this commit, so the spec closes in the **same PR as the code** (no second "close the spec" PR after merge). `impl-parallel` does the same at the end when all tasks are green and there is no Layer 1 (otherwise it tells you to run the command after integrating).
 
 **Example output:**
 ```
@@ -590,71 +599,50 @@ Partially Implemented:
 
 #### `/spec:complete <name> [options]`
 
-Mark specification as complete, update metadata, and archive.
+Mark specification as complete, update metadata, and archive. Normally run **before the PR is opened** (`--pre-merge`) so the archive lands in the same PR as the code.
 
 **Usage:**
 ```bash
-# Auto-detect PR from issue number
-/spec:complete user-authentication
+# Finalize before opening the PR (what /spec:impl and impl-parallel run)
+/spec:complete user-authentication --pre-merge
 
-# Manually specify PR number
+# Close a spec that was merged without finalizing (legacy, post-merge)
+/spec:complete user-authentication
 /spec:complete user-authentication --pr 42
 
-# Update spec.json only (skip archiving)
-/spec:complete user-authentication --skip-archive
+# Undo the finalize when the PR has to be redone
+/spec:complete user-authentication --reopen
 
 # Preview changes without executing
-/spec:complete user-authentication --dry-run
+/spec:complete user-authentication --pre-merge --dry-run
 ```
 
 **Arguments:**
 - `<name>`: Feature name (required)
-- `--pr <number>`: Manually specify PR number (optional, auto-detects from issue by default)
-- `--skip-archive`: Update spec.json only, skip directory archiving (optional)
-- `--dry-run`: Show what would be done without making changes (optional)
+- `--pre-merge`: Finalize before merge. No merged PR is required; the PR number is recorded if the current branch already has one. Refuses if `tasks.md` still has unchecked tasks
+- `--allow-incomplete`: With `--pre-merge`, finalize even if some tasks are unchecked (only when they are deliberately out of this PR's scope)
+- `--reopen`: Move the spec back from `_archived/` and remove the completion marks
+- `--pr <number>`: Manually specify PR number
+- `--skip-archive`: Update spec.json only, skip directory archiving
+- `--dry-run`: Show what would be done without making changes
 
-**Prerequisites:**
-- Specification must exist and not be archived
-- Git repository
-- GitHub CLI (`gh`) installed and authenticated
-- PR must be merged (or specified with `--pr`)
+**Idempotent:** if `{SPECS_DIR}_archived/{name}/` already exists (and the original does not), the command does nothing and exits 0. Running it again after merge is safe.
 
-**What it does:**
-1. Validates specification and prerequisites
-2. Detects PR information:
-   - Auto-detection: Searches for merged PRs linked to spec's issue number
-   - Manual: Uses `--pr` option to specify PR directly
-3. Updates `spec.json` with completion metadata:
-   - Sets `phase: "completed"`
-   - Adds `completed_at` timestamp
-   - Records PR number, URL, merge date, and branch
-   - Marks `approvals.tasks.approved: true`
-4. Archives specification (unless `--skip-archive`):
-   - Moves directory to `{SPECS_DIR}_archived/{feature-name}/`
-   - Verifies all expected files present
-5. Displays completion summary with recommended commit message
+**What it does (`--pre-merge`):**
+1. Updates `spec.json`: `phase: "completed"`, `completed_at`, `approvals.tasks.approved: true`, and `implementation` (`archived_before_merge: true`, `previous_phase`, `pr_number`/`pr_url` if known, `merged_at: null`, `branch`)
+2. Moves the directory to `{SPECS_DIR}_archived/{name}/`
+3. Appends one line to `session-state.md` ("finished, archived, same PR, not merged yet; still to do: ..."). It never claims the PR was merged
+4. Commits only the spec changes as one dedicated commit (`docs(spec): <name> ...`), so it can be reverted cleanly
 
-**Example output:**
-```
-✅ 仕様 user-authentication を完了としてマークしました
+The post-merge mode (no `--pre-merge`) keeps the old behaviour: it needs `gh`, finds the merged PR, records `merged_at`, and leaves committing to you (this produces a separate commit/PR, so prefer `--pre-merge`).
 
-📊 サマリー:
-  - 完了日時: 2026-01-16T09:00:00Z
-  - PR: #42 (https://github.com/user/repo/pull/42)
-  - アーカイブパス: .spec/_archived/user-authentication/
+**If the PR is closed without merge or has to be redone:**
 
-📝 変更されたファイル:
-  - spec.json
-  - ディレクトリ移動: user-authentication -> _archived/user-authentication
-
-🔄 次のステップ:
-  1. 変更を確認してください
-  2. コミットしてプッシュしてください:
-
-     git add .
-     git commit -m "spec: complete user-authentication (#42)"
-     git push
-```
+| Situation | What to do |
+|---|---|
+| PR closed, branch abandoned | Nothing. The archive never reached main |
+| Redo on the same branch | `git revert <finalize commit>` (if nothing touched the spec since), otherwise `/spec:complete <name> --reopen`. Finalize again when done |
+| Small review fixes only | Keep the archive. Commit code fixes; edit spec files under `_archived/` |
 
 ---
 
@@ -671,8 +659,9 @@ graph LR
     E --> F{Complete?}
     F -->|No| G["spec:resume"]
     G --> E
-    F -->|Yes| H["spec:complete"]
-    H --> I[Done]
+    F -->|Yes| H["spec:complete --pre-merge<br/>(same PR as the code)"]
+    H --> P[Open PR]
+    P --> I[Merge]
 
     J["spec:status"] -.->|Check progress| E
     K["spec:validate-design"] -.->|Review| C
@@ -689,9 +678,10 @@ graph LR
 4. `/spec:tasks <name>`
 
 **Phase 2:** Implementation
-5. `/spec:impl <name> [tasks]`
+5. `/spec:impl <name> [tasks]` (finalizes with `/spec:complete --pre-merge` when all tasks are done)
 6. `/spec:resume <name>` (for subsequent sessions)
 7. `/spec:status <name>` (monitor progress)
+8. Open the PR (code + archived spec in one PR) and merge
 
 **Phase 3 (Optional):** Validation
 - `/spec:validate-design <name>` - Before implementation
