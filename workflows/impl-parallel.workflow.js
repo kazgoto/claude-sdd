@@ -9,6 +9,7 @@ export const meta = {
     { title: 'Layer1', detail: '独立モジュールを worktree 並列で TDD（spec-implementer）' },
     { title: 'Layer2', detail: '結線・全体検証を直列 TDD' },
     { title: 'Review', detail: '差分を correctness/security でレビュー（spec-reviewer）' },
+    { title: 'Finalize', detail: '全 green かつ Layer1 なしのとき、仕様書をアーカイブして完了にする（同じ PR に入れる締め）' },
   ],
 }
 
@@ -16,6 +17,7 @@ export const meta = {
 //   Workflow({ scriptPath: '<このファイル>', args: { feature: '073-...', specDir: '.spec' } })
 //   ※ skill 経由の起動では args が feature 文字列（例 "073-..."）で渡るケースもあり、
 //     本スクリプトは文字列 / JSON文字列 / オブジェクトのいずれの args も受け付ける。
+//   args.finalize: false を渡すと、最後の締め（仕様書のアーカイブ）を自動で行わない。
 //
 // ⚠️ scaffold: 並列向き issue（Layer 1 が複数ある spec）で初回検証すること。
 //
@@ -252,5 +254,50 @@ const review = await agent(
 )
 
 const green = results.filter(r => r && r.status === 'green').length
-log(`完了: ${green}/${results.length} タスク green`)
-return { feature, serial: plan.serial, green, total: results.length, results, review }
+const planned = plan.layer0.length + plan.layer1.length + plan.layer2.length
+log(`完了: ${green}/${planned} タスク green`)
+
+// ── Finalize（PR を出す前の締め。/spec:complete --pre-merge と同じ手順）──
+// 仕様書のアーカイブ・完了の印・session-state.md への経緯の追記を、コードと同じブランチに
+// 専用の 1 コミットで入れる。マージ後に「仕様書を閉じるだけの 2 本目の PR」を作らないため。
+// 自動で締めるのは「全タスク green」かつ「Layer1 が無い（＝未統合の worktree コミットが無い）」ときだけ。
+// Layer1 がある回は、統合とレビュー指摘の反映が終わってから人が /spec:complete --pre-merge を実行する。
+// args.finalize === false で自動の締めを止められる。
+phase('Finalize')
+const finalizeCmd = `/spec:complete ${feature} --pre-merge`
+let finalize
+const canFinalize = A?.finalize !== false && green === planned && planned > 0 && plan.layer1.length === 0
+if (!canFinalize) {
+  const why = A?.finalize === false ? 'args.finalize=false'
+    : plan.layer1.length ? 'Layer1 の worktree コミットが未統合'
+    : `green ${green}/${planned}`
+  log(`締めは保留（${why}）。統合・修正の後に ${finalizeCmd} を実行してから PR を出すこと。`)
+  finalize = { done: false, reason: why, next: finalizeCmd }
+} else {
+  const FINALIZE_SCHEMA = {
+    type: 'object',
+    required: ['done', 'commit'],
+    additionalProperties: false,
+    properties: {
+      done: { type: 'boolean' },
+      commit: { type: 'string', description: '締めのコミットの短いハッシュ（できなかったら空）' },
+      note: { type: 'string' },
+    },
+  }
+  finalize = await agent(
+    `feature "${feature}" の実装が全タスク green になった。PR を出す前の締めを行え（${finalizeCmd} と同じ手順）。\n` +
+    `前提: 今のブランチは ${targetBranch}。spec は ${base}/。アーカイブ先は ${specDir}/_archived/${feature}/。\n` +
+    `(0) ${specDir}/_archived/${feature}/ がすでにあり ${base}/ が無ければ、何もせず done=true, commit="" を返す（二重に動かさない）。両方あれば何もせず done=false。\n` +
+    `(1) ${tasksPath} で、green になったタスク（${results.filter(Boolean).map(r => r.taskId).join(', ')}）のうち未チェックのものを "- [x]" にする。それ以外に "- [ ]" が残れば、何もせず done=false で理由を note に書く。\n` +
+    `(2) jq で ${base}/spec.json を更新: previous_phase に元の phase を退避し、phase="completed"、completed_at/updated_at=今の UTC、approvals.tasks.approved=true、` +
+    `implementation={status:"completed", archived_before_merge:true, previous_phase, pr_number:(今のブランチの PR が gh pr view で取れれば番号、無ければ null), pr_url:(同じく URL か null), merged_at:null, branch:"${targetBranch}"}。\n` +
+    `(3) mkdir -p ${specDir}/_archived && mv ${base} ${specDir}/_archived/${feature}\n` +
+    `(4) ${specDir}/_archived/${feature}/session-state.md の末尾の経緯の箇条書きに 1 行足す: "- YYYY-MM-DD: 実装を終え、仕様書を完了としてアーカイブへ移した（コードと同じ PR に同梱。まだマージ前）。まだのこと: …"。` +
+    `「マージした」とは書かない。FrontMatter に phase があれば "completed" にする。\n` +
+    `(5) git add -A -- ${base} ${specDir}/_archived/${feature} の後、git commit -m "docs(spec): ${feature} を完了としてアーカイブへ移す" -- ${specDir} で、spec の変更だけを専用の 1 コミットにする（コードの変更を混ぜない）。push と PR 作成はしない。`,
+    { label: 'finalize', phase: 'Finalize', schema: FINALIZE_SCHEMA, agentType: AGENT.implementer }
+  )
+  log(finalize?.done ? `締めのコミット ${finalize.commit || '(なし)'}` : `締めできず: ${finalize?.note || '不明'}`)
+}
+
+return { feature, serial: plan.serial, green, total: planned, results, review, finalize }

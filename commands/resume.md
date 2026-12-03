@@ -47,7 +47,8 @@ Resume work on specification: **$1**
 ### 1. Validate Feature Exists
 
 Check that `$SPECS_DIR$1/` directory exists:
-- If not found: Display error and suggest `/spec:init` or `/spec:init-issue`
+- If not found but `${SPECS_DIR}_archived/$1/` exists: the spec was already finalized (`/spec:complete --pre-merge`, usually in the same PR as the code). Read `${SPECS_DIR}_archived/$1/session-state.md` to restore context, tell the user it is archived, and that review fixes go to the same branch (edit spec files under `_archived/`), while a full redo needs `/spec:complete $1 --reopen` first. Do not move files yourself.
+- If neither exists: Display error and suggest `/spec:init` or `/spec:init-issue`
 
 ### 2. Load Session State (Token-Efficient)
 

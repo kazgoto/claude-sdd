@@ -87,7 +87,7 @@ python3 install.py
 
 ## クイックスタート
 
-3ステップで仕様駆動開発を開始:
+4ステップで仕様駆動開発を開始:
 
 ### ステップ1: 仕様を初期化
 
@@ -127,6 +127,26 @@ python3 install.py
 /spec:resume auth-system
 ```
 
+### ステップ4: 締めて PR を出す
+
+全タスクが完了しテストが通ると、`/spec:impl` は最後に `/spec:complete <名前> --pre-merge` で締めます。仕様書を `_archived/` へ移し、spec.json を完了にし、session-state.md に経緯を 1 行足して、専用の 1 コミットにします。PR はこのコミットの後に出してください。仕様書がコードと**同じ PR** で閉じるので、マージ後に「仕様書を閉じるだけの PR」を出す必要はありません。並列版の `impl-parallel` も、全タスクが green で Layer 1 が無いときは最後に同じ締めを行います（Layer 1 がある回は、統合後に自分で実行するよう案内します）。
+
+```bash
+# 手で締める場合
+/spec:complete auth-system --pre-merge
+
+# マージ後に実行しても、アーカイブ済みなら何もしない
+/spec:complete auth-system
+```
+
+PR がマージされずに閉じた・やり直しになったとき:
+
+| 状況 | すること |
+|---|---|
+| PR を閉じてブランチも捨てる | 何もしない（main にはアーカイブが入っていない） |
+| 同じブランチでやり直す | 締めのあとに spec を触っていなければ `git revert <締めのコミット>`、触っていれば `/spec:complete <名前> --reopen`。直し終えたら締め直す |
+| レビュー指摘の小さな修正だけ | 戻さない。コードを直してコミットし、spec を直すときは `_archived/` 側を編集する |
+
 ## 利用可能なコマンド
 
 すべてのコマンドは `/spec:` プレフィックスを使用:
@@ -145,7 +165,7 @@ python3 install.py
 | `/spec:steering-custom` | 専用コンテキスト用のカスタムステアリングを作成 |
 | `/spec:validate-design <名前>` | インタラクティブな技術設計品質レビュー |
 | `/spec:validate-gap <名前>` | 実装ギャップを分析 |
-| `/spec:complete <名前> [オプション]` | 仕様を完了としてマークし、アーカイブ |
+| `/spec:complete <名前> [オプション]` | 仕様を完了としてマークし、アーカイブ（`--pre-merge` でコードと同じ PR に入れる。`--reopen` で戻す） |
 
 ## 設定
 
