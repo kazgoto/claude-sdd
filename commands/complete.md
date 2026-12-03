@@ -62,12 +62,14 @@ ALLOW_INCOMPLETE=0
 SKIP_ARCHIVE=0
 DRY_RUN=0
 
+# 添字を使わない（bash は 0 始まり、zsh は 1 始まりで食い違うため）。
+# --pr は「次の引数が番号」という旗で受ける。
 ARGS=($ARGUMENTS)
-i=0
-while [ $i -lt ${#ARGS[@]} ]; do
-  arg="${ARGS[$i]}"
+EXPECT_PR=0
+for arg in "${ARGS[@]}"; do
+  if [ "$EXPECT_PR" -eq 1 ]; then PR_NUMBER="$arg"; EXPECT_PR=0; continue; fi
   case "$arg" in
-    --pr)               i=$((i+1)); PR_NUMBER="${ARGS[$i]}" ;;
+    --pr)               EXPECT_PR=1 ;;
     --pre-merge)        MODE="pre-merge" ;;
     --reopen)           MODE="reopen" ;;
     --allow-incomplete) ALLOW_INCOMPLETE=1 ;;
@@ -75,7 +77,6 @@ while [ $i -lt ${#ARGS[@]} ]; do
     --dry-run)          DRY_RUN=1 ;;
     *) [ -z "$FEATURE_NAME" ] && FEATURE_NAME="$arg" ;;
   esac
-  i=$((i+1))
 done
 
 if [ -z "$FEATURE_NAME" ]; then
@@ -127,7 +128,7 @@ if [ "$MODE" = "reopen" ]; then
 else
   # 二重実行の防止: すでにアーカイブ済みなら何もしない（exit 0）
   if [ -d "$ARCHIVED_DIR" ] && [ ! -d "$SPEC_DIR" ]; then
-    echo "ℹ️  $FEATURE_NAME はすでにアーカイブ済みです（$ARCHIVED_DIR）。何もしません。"
+    echo "ℹ️  $FEATURE_NAME はすでにアーカイブ済みです（${ARCHIVED_DIR}）。何もしません。"
     exit 0
   fi
   if [ -d "$ARCHIVED_DIR" ] && [ -d "$SPEC_DIR" ]; then
@@ -211,7 +212,7 @@ elif [ "$MODE" = "post-merge" ]; then
       echo "❌ エラー: spec.jsonにissue_numberが設定されていません。--pr PR_NUMBER で指定してください" >&2
       exit 1
     fi
-    PR_DETAILS=$(gh pr list --search "#${ISSUE_NUMBER}" --state merged --json number,url,mergedAt,headRefName,state --limit 1 --jq '.[0] // empty' 2>&1)
+    PR_DETAILS=$(gh pr list --search "closes #${ISSUE_NUMBER}" --state merged --json number,url,mergedAt,headRefName,state --limit 1 --jq '.[0] // empty' 2>&1)
     if [ -z "$PR_DETAILS" ]; then
       echo "❌ エラー: Issue #${ISSUE_NUMBER} に関連するマージ済みPRが見つかりません。--pr PR_NUMBER で指定してください" >&2
       exit 1
@@ -292,7 +293,7 @@ fi
 ```bash
 if [ "$MODE" = "reopen" ]; then
   if [ "$DRY_RUN" -eq 1 ]; then
-    echo "[DRY RUN] 移動: $ARCHIVED_DIR -> $SPEC_DIR、spec.json の完了の印を外す" >&2
+    echo "[DRY RUN] 移動: $ARCHIVED_DIR -> ${SPEC_DIR}、spec.json の完了の印を外す" >&2
   else
     mv "$ARCHIVED_DIR" "$SPEC_DIR" || { echo "❌ エラー: ディレクトリの移動に失敗しました" >&2; exit 1; }
     CURRENT_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -347,7 +348,7 @@ echo ""
 case "$MODE" in
   pre-merge)
     echo "✅ $FEATURE_NAME を完了としてアーカイブへ移しました（マージ前）"
-    [ -n "$PR_INFO_NUMBER" ] && echo "  - PR: #$PR_INFO_NUMBER（このコミットを push すると同じ PR に入ります）" \
+    [ -n "$PR_INFO_NUMBER" ] && echo "  - PR: #${PR_INFO_NUMBER}（このコミットを push すると同じ PR に入ります）" \
                              || echo "  - PR: まだありません。このコミットを含めて PR を作ってください"
     echo "  - これ以降に spec を直すときは $ARCHIVED_DIR/ 側を編集する"
     echo "  - PR がマージされずに閉じた・やり直しになったら: /spec:complete $FEATURE_NAME --reopen"

@@ -15,15 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **`/spec:complete --pre-merge`**: マージ前に締めるモード。gh と issue 番号を必須にせず、今のブランチに PR があれば番号を記録する。`merged_at` は空にし、`implementation.archived_before_merge: true` と `previous_phase` を記録する。tasks.md に未完了タスクが残っていれば止まる（`--allow-incomplete` で範囲外と決めたときだけ通す）。spec の変更だけを専用コミットにする（`git commit -- $SPECS_DIR` で他のステージ済み変更を巻き込まない）
-- **`/spec:complete --reopen`**: PR がやり直しになったとき、アーカイブを元の場所に戻し、spec.json の完了の印を外して `previous_phase` に戻す
+- **`/spec:complete --reopen`**: PR がやり直しになったとき、アーカイブを元の場所に戻し、spec.json の完了の印を外して `previous_phase` に戻す（`approvals.tasks.approved` は true のまま残る）
 - session-state.md への経緯の追記を `/spec:complete` の手順に入れた（マージ前は「マージした」と書かない）
 - PR がマージされずに閉じた・やり直しになったときの戻し方を `commands/complete.md` と README に記載
 
 ### Fixed
 - **`/spec:complete` の二重実行防止**: 「アーカイブ済みか」の判定が `SPEC_DIR` 文字列に `_archived` を含むかを見ていたため一度も効かず、2 回目は「仕様が見つかりません」で失敗していた。`_archived/<feature>/` があり元の場所に無ければ、何もせず exit 0 にした
-- `--pr` の引数解析が `for` ループ内の `shift` と未定義の添字で壊れていたのを修正
+- `--pr` の引数解析が `for` ループ内の `shift` と未定義の添字で壊れていたのを修正（添字を使わず、bash と zsh のどちらでも同じに動く形にした）
 - PR 番号が空のときに jq の `tonumber` で落ちる問題を修正（空は null にする）。spec.json の書き込みを一時ファイル経由にした
-- マージ後モードの PR 検索を `closes #N` から `#N` に広げた（`Refs #N` で出した PR も見つかるように）。issue 番号と PR 情報の読み取りを grep から jq に替えた
+- issue 番号と PR 情報の読み取りを grep から jq に替え、`.source.issue_number`（`/spec:init-issue` が作る形）も確実に読むようにした。PR の検索条件（`closes #N` のマージ済み PR）は変えていない
 
 ## [1.2.0] - 2026-08-25
 

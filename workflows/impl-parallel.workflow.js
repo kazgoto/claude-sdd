@@ -1,6 +1,6 @@
 export const meta = {
   name: 'impl-parallel',
-  description: 'spec の tasks.md の Parallelization Plan に従い Layer0=直列 / Layer1=worktree並列 / Layer2=直列 で TDD 実装し、最後にレビューする',
+  description: 'spec の tasks.md の Parallelization Plan に従い Layer0=直列 / Layer1=worktree並列 / Layer2=直列 で TDD 実装し、最後にレビューして、条件を満たせば仕様書を締める（アーカイブして同じ PR に入れる）',
   whenToUse: 'tasks.md に Layer 1（独立・ファイル所有権が重複しない並列可タスク）が複数あるとき。直列specにも使えるが旨味は薄い。',
   phases: [
     { title: 'Setup', detail: '実装ブランチ feature/<feature> を保証（spec-implementer）' },
